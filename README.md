@@ -4,8 +4,12 @@ Minimal Gmail CLI for searching, reading threads, managing labels, drafts, and s
 
 ## Install
 
+This fork adds account aliases and guided authorization. Install from the checkout, not the upstream npm package:
+
 ```bash
-npm install -g @mariozechner/gmcli
+npm ci
+npm run build
+npm link
 ```
 
 ## Setup
@@ -28,11 +32,38 @@ gmcli accounts credentials ~/path/to/credentials.json
 gmcli accounts add you@gmail.com
 ```
 
+## Switching accounts
+
+Optionally create `~/.gmcli/aliases.json` with short names for each mailbox:
+
+```json
+{
+  "personal": "me@example.com",
+  "work": "work@example.org"
+}
+```
+
+```bash
+gmcli accounts connect                    # Authorize missing or expired mailboxes, one at a time
+gmcli accounts status --json              # Verify each profile without accessing messages
+gmcli use personal                        # Set a persistent default for this OS user
+gmcli current                             # Check the selected address
+gmcli search 'is:unread' --max 5          # Uses personal
+gmcli work search 'in:inbox' --json       # One-off override; does not change the default
+gmcli accounts connect work               # Check or reconnect just work
+```
+
+All Gmail commands take an optional alias or full address before the command. Prefer explicit accounts in scripts and for sending mail, since the default is shared across terminals. The default records an address, so editing an alias does not redirect mail. `accounts remove` removes the saved token, not the alias.
+
+`connect` and `status` use the union of aliases and saved accounts unless given specific names. They exit nonzero if any requested mailbox is not ready. `connect` requests `gmail.modify` (including reading and sending mail, but not permanent deletion) and checks the Gmail profile before storing credentials. The OAuth client must be a desktop client. Set `GMCLI_BROWSER` to a browser executable or launcher accepting one URL argument. In WSL, the Windows browser must be able to reach the WSL loopback callback. Each prompt times out after 15 minutes.
+
+For an external Google OAuth app in Testing, Gmail refresh tokens generally expire after seven days. Rerun `gmcli accounts connect` to renew them. A managed Google account may not have Gmail enabled or may require administrator approval.
+
 ## Usage
 
 ```
 gmcli accounts <action>                Account management
-gmcli <email> <command> [options]      Gmail operations
+gmcli [alias|email] <command> [options] Gmail operations
 ```
 
 ## Commands
@@ -168,7 +199,9 @@ gmcli you@gmail.com url 19aea1f2f3532db5 19aea1f2f3532db6
 
 All data is stored in `~/.gmcli/`:
 - `credentials.json` - OAuth client credentials
-- `accounts.json` - Account tokens
+- `accounts.json` - Account tokens (keep private)
+- `aliases.json` - Optional short names for mailboxes
+- `current` - Default address selected with `gmcli use`
 - `attachments/` - Downloaded attachments
 
 ## Development
@@ -177,6 +210,7 @@ All data is stored in `~/.gmcli/`:
 npm install
 npm run build
 npm run check
+node --test test/*.test.mjs
 ```
 
 ## Publishing

@@ -17,28 +17,29 @@ export class AccountStorage {
 
 	private ensureConfigDir(): void {
 		if (!fs.existsSync(CONFIG_DIR)) {
-			fs.mkdirSync(CONFIG_DIR, { recursive: true });
+			fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 		}
 	}
 
 	private loadAccounts(): void {
 		if (fs.existsSync(ACCOUNTS_FILE)) {
-			try {
-				const data = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, "utf8"));
-				for (const account of data) {
-					this.accounts.set(account.email, account);
-				}
-			} catch {
-				// Ignore
+			const data = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, "utf8"));
+			for (const account of data) {
+				this.accounts.set(account.email, account);
 			}
 		}
 	}
 
 	private saveAccounts(): void {
-		fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(Array.from(this.accounts.values()), null, 2));
+		const temp = `${ACCOUNTS_FILE}.${process.pid}.tmp`;
+		fs.writeFileSync(temp, JSON.stringify(Array.from(this.accounts.values()), null, 2), { mode: 0o600, flag: "wx" });
+		fs.renameSync(temp, ACCOUNTS_FILE);
 	}
 
 	addAccount(account: EmailAccount): void {
+		// Consent may have taken several minutes. Preserve other accounts added in the meantime.
+		this.accounts.clear();
+		this.loadAccounts();
 		this.accounts.set(account.email, account);
 		this.saveAccounts();
 	}
@@ -62,7 +63,7 @@ export class AccountStorage {
 	}
 
 	setCredentials(clientId: string, clientSecret: string): void {
-		fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify({ clientId, clientSecret }, null, 2));
+		fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify({ clientId, clientSecret }, null, 2), { mode: 0o600 });
 	}
 
 	getCredentials(): { clientId: string; clientSecret: string } | null {

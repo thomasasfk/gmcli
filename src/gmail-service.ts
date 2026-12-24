@@ -4,7 +4,7 @@ import * as path from "path";
 import { OAuth2Client } from "google-auth-library";
 import { type gmail_v1, google } from "googleapis";
 import { AccountStorage } from "./account-storage.js";
-import { GmailOAuthFlow } from "./gmail-oauth-flow.js";
+import { GmailOAuthFlow, verifyMailbox } from "./gmail-oauth-flow.js";
 import type { EmailAccount } from "./types.js";
 
 type GmailMessage = gmail_v1.Schema$Message;
@@ -59,13 +59,36 @@ export class GmailService {
 	private accountStorage = new AccountStorage();
 	private gmailClients: Map<string, any> = new Map();
 
-	async addGmailAccount(email: string, clientId: string, clientSecret: string, manual = false): Promise<void> {
-		if (this.accountStorage.hasAccount(email)) {
+	async status(email: string): Promise<"missing" | "ready" | "expired"> {
+		const account = this.accountStorage.getAccount(email);
+		if (!account) return "missing";
+		const { clientId, clientSecret, refreshToken } = account.oauth2;
+		const auth = new OAuth2Client({ clientId, clientSecret });
+		auth.setCredentials({ refresh_token: refreshToken });
+		try {
+			await verifyMailbox(auth, email);
+			return "ready";
+		} catch (err) {
+			if ((err as { response?: { data?: { error?: string } } }).response?.data?.error === "invalid_grant")
+				return "expired";
+			throw err;
+		}
+	}
+
+	async addGmailAccount(
+		email: string,
+		clientId: string,
+		clientSecret: string,
+		manual = false,
+		replace = false,
+	): Promise<void> {
+		if (!replace && this.accountStorage.hasAccount(email)) {
 			throw new Error(`Account '${email}' already exists`);
 		}
 
 		const oauthFlow = new GmailOAuthFlow(clientId, clientSecret);
-		const refreshToken = await oauthFlow.authorize(manual);
+		const refreshToken = await oauthFlow.authorize(email, manual);
+		this.gmailClients.delete(email);
 
 		const account: EmailAccount = {
 			email,

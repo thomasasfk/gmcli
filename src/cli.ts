@@ -4,7 +4,10 @@ import * as fs from "fs";
 import { parseArgs } from "util";
 import { GmailService } from "./gmail-service.js";
 
+import { Profiles, commands } from "./profiles.js";
+
 const service = new GmailService();
+const profiles = new Profiles();
 
 // Global JSON output flag
 let jsonOutput = false;
@@ -15,7 +18,9 @@ function usage(): never {
 USAGE
 
   gmcli accounts <action>                    Account management
-  gmcli <email> <command> [options]          Gmail operations
+  gmcli use <alias|email>                    Select the default account
+  gmcli current                              Show the default address
+  gmcli [alias|email] <command> [options]    Gmail operations (explicit account overrides default)
 
 GLOBAL OPTIONS
 
@@ -25,6 +30,8 @@ ACCOUNT COMMANDS
 
   gmcli accounts credentials <file.json>     Set OAuth credentials (once)
   gmcli accounts list                        List configured accounts
+  gmcli accounts status [alias|email ...]    Verify Gmail API access without reading mail
+  gmcli accounts connect [alias|email ...]   Authorize missing or expired accounts in sequence
   gmcli accounts add <email> [--manual]      Add account (--manual for browserless OAuth)
   gmcli accounts remove <email>              Remove account
 
@@ -108,6 +115,8 @@ DATA STORAGE
 
   ~/.gmcli/credentials.json   OAuth client credentials
   ~/.gmcli/accounts.json      Account tokens
+  ~/.gmcli/aliases.json       Map of short names to addresses
+  ~/.gmcli/current            Selected address
   ~/.gmcli/attachments/       Downloaded attachments`);
 	process.exit(1);
 }
@@ -137,10 +146,20 @@ async function main() {
 			return;
 		}
 
-		// All other commands: first arg is email, second is command
-		const account = first;
-		const command = rest[0];
-		const commandArgs = rest.slice(1);
+		if (first === "use" || first === "current") {
+			if (first === "use" && rest.length !== 1) error("Usage: gmcli use <alias|email>");
+			const email = first === "use" ? profiles.resolve(rest[0]) : profiles.current();
+			if (!service.listAccounts().some((a) => a.email === email))
+				error(`Not connected. Run: gmcli accounts connect ${email}`);
+			if (first === "use") profiles.use(email);
+			console.log(jsonOutput ? JSON.stringify(email) : email);
+			return;
+		}
+
+		const implicit = commands.has(first);
+		const account = implicit ? profiles.current() : profiles.resolve(first);
+		const command = implicit ? first : rest[0];
+		const commandArgs = implicit ? rest : rest.slice(1);
 
 		if (!command) {
 			error("Missing command. Use --help for usage.");
@@ -175,9 +194,39 @@ async function main() {
 
 async function handleAccounts(args: string[]) {
 	const action = args[0];
-	if (!action) error("Missing action: list|add|remove|credentials");
+	if (!action) error("Missing action: list|status|connect|add|remove|credentials");
 
 	switch (action) {
+		case "status":
+		case "connect": {
+			const requested = args.slice(1).map((name) => profiles.resolve(name));
+			const addresses = requested.length
+				? [...new Set(requested)]
+				: profiles.addresses(service.listAccounts().map((a) => a.email));
+			if (!addresses.length) error("Specify an email or configure ~/.gmcli/aliases.json");
+			const results = [];
+			for (const email of addresses) {
+				const alias = [...profiles.aliases].find(([, value]) => value === email)?.[0];
+				let status: string;
+				try {
+					status = await service.status(email);
+					if (action === "connect" && status !== "ready") {
+						const creds = service.getCredentials();
+						if (!creds) error("Run gmcli accounts credentials <file.json> first");
+						await service.addGmailAccount(email, creds.clientId, creds.clientSecret, false, status === "expired");
+						status = "ready";
+					}
+				} catch (e) {
+					status = "error";
+					console.error(`${email}: ${e instanceof Error ? e.message : "Authorization failed"}`);
+				}
+				if (status !== "ready") process.exitCode = 1;
+				results.push({ alias, email, status });
+				if (!jsonOutput) console.log(`${alias || "-"}\t${email}\t${status}`);
+			}
+			if (jsonOutput) console.log(JSON.stringify(results));
+			break;
+		}
 		case "list": {
 			const accounts = service.listAccounts();
 			if (jsonOutput) {
@@ -204,8 +253,8 @@ async function handleAccounts(args: string[]) {
 		case "add": {
 			const manual = args.includes("--manual");
 			const filtered = args.slice(1).filter((a) => a !== "--manual");
-			const email = filtered[0];
-			if (!email) error("Usage: accounts add <email> [--manual]");
+			if (!filtered[0]) error("Usage: accounts add <email> [--manual]");
+			const email = profiles.resolve(filtered[0]);
 			const creds = service.getCredentials();
 			if (!creds) error("No credentials configured. Run: gmcli accounts credentials <credentials.json>");
 			await service.addGmailAccount(email, creds.clientId, creds.clientSecret, manual);
@@ -213,8 +262,8 @@ async function handleAccounts(args: string[]) {
 			break;
 		}
 		case "remove": {
-			const email = args[1];
-			if (!email) error("Usage: accounts remove <email>");
+			if (!args[1]) error("Usage: accounts remove <email>");
+			const email = profiles.resolve(args[1]);
 			const deleted = service.deleteAccount(email);
 			console.log(deleted ? `Removed '${email}'` : `Not found: ${email}`);
 			break;
